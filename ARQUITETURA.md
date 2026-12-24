@@ -1,23 +1,48 @@
-# Arquitetura: painel de sensores com Arduino Mega (versão 1)
+# Arquitetura: painel de sensores com Arduino Mega (versão 2)
 
-Status: desenho definido, implementação não iniciada. As etapas de trabalho ficam em `PLANO.md`.
+Status: desenho definido, implementação não iniciada. Os requisitos e as etapas de trabalho ficam em `SPEC.md`.
 
 ## 1. Objetivo e escopo
 
-Mostrar no navegador a temperatura, a umidade e o movimento medidos por um Arduino Mega ligado por USB. O foco é aprendizado, com possibilidade de evoluir para monitoramento.
+Mostrar no navegador, em tempo real, a temperatura, a umidade e o movimento medidos por um Arduino Mega ligado por USB. O foco é aprendizado, com possibilidade de evoluir para monitoramento.
 
-Dentro do escopo: leitura dos sensores, envio serial e painel no computador local.
+Dentro do escopo: leitura dos sensores, envio serial, servidor local, painel com cartões e gráficos ao vivo, e uma fonte simulada de dados para testar sem o Arduino.
 
-Fora do escopo: alertas, histórico, gráficos, acesso remoto e funcionamento sem a página aberta.
+Fora do escopo: alertas, histórico em banco de dados, acesso remoto e funcionamento sem o servidor em execução.
 
 ## 2. Visão geral
 
-```mermaid
-flowchart LR
-    DHT[DHT11] -->|pino 2| MEGA[Arduino Mega 2560]
-    PIR[PIR HC-SR501] -->|pino 3| MEGA
-    MEGA -->|USB serial, 9600 baud| APP[app.js no Chrome]
-    APP --> TELA[Painel]
+```text
++--------------------+      CSV line / 1 Hz      +--------------------+
+| Arduino (USB)      | ------------------------> | SerialSource       |
+|         OR         |                           +--------------------+
+| SimulatedSource    |      internal / 1 Hz      | .read() -> dict    |
++--------------------+ ------------------------> | DataSource ABC     |
+                                                   +--------------------+
+                                                             |
+                                                             v
+                                                   +--------------------+
+                                                   | Background thread  |
+                                                   | (serial reader     |
+                                                   | loop)              |
+                                                   +--------------------+
+                                                             |
+                                                   run_coroutine_threadsafe
+                                                             |
+                                                             v
+                                                   +--------------------+
+                                                   | FastAPI + asyncio  |
+                                                   | event loop         |
+                                                   +--------------------+
+                                                             |
+                                                   WebSocket broadcast
+                                                             |
+                                                             v
+                                                   +--------------------+
+                                                   | Browser            |
+                                                   | (index.html)       |
+                                                   | Chart.js, plain JS |
+                                                   +--------------------+
 ```
 
 ## 3. Hardware
@@ -50,9 +75,8 @@ Observações:
 Responsabilidades:
 
 1. Inicializar a porta serial, o DHT11 e o pino do PIR.
-2. Ler o DHT11 a cada 2 segundos, controlando o tempo com `millis()`.
-3. Verificar o PIR continuamente.
-4. Enviar uma mensagem a cada 2 segundos e sempre que o estado do movimento mudar.
+2. Ler o DHT11 e o PIR a cada 1 segundo, controlando o tempo com `millis()`.
+3. Enviar uma linha CSV a cada 1 segundo.
 
 O firmware não guarda histórico nem decide como os dados aparecem.
 
@@ -66,115 +90,160 @@ Configuração do PlatformIO (`platformio.ini`):
 | monitor_speed | 9600 |
 | bibliotecas | DHT sensor library e Adafruit Unified Sensor |
 
-## 5. Contrato de dados
+## 5. Contratos de dados
 
-Uma mensagem por linha, em JSON, terminada por quebra de linha.
+### 5.1 Arduino para servidor (serial)
 
-```json
-{"temperatura":24.0,"umidade":60,"movimento":1}
+Uma leitura por linha, em CSV, terminada em quebra de linha. Ordem fixa das colunas:
+
+```text
+24.0,60,1
 ```
 
-| Campo | Tipo | Unidade ou valores |
+| Coluna | Tipo | Unidade ou valores |
 |---|---|---|
-| `temperatura` | número ou `null` | graus Celsius |
+| `temperatura` | número ou `null` | graus Celsius, uma casa decimal |
 | `umidade` | número ou `null` | umidade relativa em % |
 | `movimento` | inteiro | 0 (sem sinal) ou 1 (detectado) |
 
 Regras:
 
 - Falha no DHT11: `temperatura` e `umidade` vão como `null`.
-- A mensagem enviada por mudança de movimento repete a última leitura do DHT11.
-- Nenhum texto de depuração é misturado às linhas JSON.
-- O Arduino não envia data nem hora. Quem registra o horário é o navegador.
+- Nenhum texto de depuração é misturado às linhas CSV.
+- O Arduino não envia data nem hora.
 
-## 6. Aplicação web (`web/`)
+### 5.2 Servidor para navegador (WebSocket)
+
+Cada leitura válida é enviada a todas as páginas conectadas, em JSON:
+
+```json
+{"temperatura":24.0,"umidade":60,"movimento":1,"hora":1767225600000}
+```
+
+O campo `hora` é o instante em milissegundos (Unix) em que o servidor leu a linha. Ele é adicionado pelo servidor, não pelo Arduino.
+
+## 6. Servidor (`server/`)
 
 | Arquivo | Responsabilidade |
 |---|---|
-| `index.html` | Estrutura: botão, estado da conexão e três cartões |
+| `sources.py` | Classe abstrata `DataSource` com `read() -> dict`, e as implementações `SerialSource` e `SimulatedSource` |
+| `main.py` | Aplicação FastAPI: thread de leitura, envio por WebSocket e arquivos estáticos de `web/` |
+| `requirements.txt` | `fastapi`, `uvicorn` e `pyserial` |
+
+Fontes de dados:
+
+| Fonte | O que faz |
+|---|---|
+| `SerialSource` | Abre a porta USB a 9600 baud, lê linhas CSV e devolve um dicionário. Ignora linhas inválidas |
+| `SimulatedSource` | Gera leituras internas a 1 Hz, no mesmo formato. Usada para testar sem o Arduino |
+
+A fonte é escolhida ao iniciar o servidor, por opção de linha de comando (`--source serial` ou `--source simulated`).
+
+Fluxo no servidor:
+
+1. Uma thread em segundo plano chama `read()` da fonte em laço.
+2. Cada leitura é entregue ao loop do asyncio com `run_coroutine_threadsafe`.
+3. O loop acrescenta `hora` e envia a leitura por WebSocket a todos os clientes.
+
+Essa separação permite trocar a fonte sem mexer no envio nem na página.
+
+## 7. Aplicação web (`web/`)
+
+| Arquivo | Responsabilidade |
+|---|---|
+| `index.html` | Estrutura: estado da conexão, três cartões e área dos gráficos |
 | `style.css` | Aparência |
-| `app.js` | Conexão, leitura, interpretação e exibição |
+| `app.js` | Conexão WebSocket, interpretação das mensagens e exibição com Chart.js |
 
 Separação interna do `app.js`:
 
 | Parte | O que faz |
 |---|---|
-| Transporte | Abre a porta e entrega linhas completas de texto |
-| Interpretação | Converte a linha em objeto e valida os campos |
-| Exibição | Atualiza os cartões e o estado |
+| Transporte | Abre o WebSocket com o servidor e reconecta se ele cair |
+| Interpretação | Valida os campos da mensagem JSON |
+| Exibição | Atualiza os cartões, o estado e os gráficos |
 
-Para trocar o USB por outro meio no futuro, a principal mudança será no transporte.
+Chart.js é carregado por CDN, sem etapa de build.
 
 ### Fluxo de funcionamento
 
 ```mermaid
 sequenceDiagram
     participant U as Usuário
+    participant S as Servidor
+    participant F as Fonte (serial ou simulada)
     participant P as Página
-    participant A as Arduino Mega
-    U->>P: clica em Conectar
-    P->>U: pede a escolha da porta
-    U->>P: seleciona o Mega
-    P->>A: abre a porta a 9600 baud
-    Note over A: o Mega normalmente reinicia
-    loop enquanto conectado
-        A->>P: linha JSON
-        P->>U: atualiza o painel
+    U->>S: inicia o servidor com a fonte escolhida
+    U->>P: abre http://localhost:8000
+    P->>S: conecta o WebSocket
+    loop a cada 1 s
+        F->>S: leitura
+        S->>P: mensagem JSON com hora
+        P->>U: atualiza cartões e gráficos
     end
 ```
 
-A página acumula os bytes recebidos até a quebra de linha, pois uma mensagem pode chegar em pedaços. Linhas inválidas, comuns logo após a conexão, são ignoradas.
-
-## 7. Estados e falhas
+## 8. Estados e falhas
 
 | Situação | Como é percebida | O que a tela mostra |
 |---|---|---|
-| Navegador sem Web Serial | `navigator.serial` não existe | Aviso para usar um navegador compatível |
-| Desconectado | Porta ainda não aberta ou fechada | "Desconectado" e botão "Conectar" |
-| Aguardando dados | Porta aberta, sem mensagem válida | "Aguardando dados" |
-| Conectado | Mensagens válidas chegando | Valores atualizados |
+| Página sem WebSocket | Conexão com o servidor fechada | "Servidor desconectado", com tentativa de reconexão |
+| Aguardando dados | WebSocket aberto, sem leitura ainda | "Aguardando dados" |
+| Conectado | Leituras válidas chegando | Valores atualizados e gráficos |
 | Falha do DHT11 | Campos `null` | "Falha no DHT11", com movimento ativo |
-| Dados parados | Mais de 6 segundos sem mensagem válida | "Sem dados recentes" |
-| Porta ocupada | Erro ao abrir | Orientação para fechar o monitor serial |
-| Cabo removido | Erro de leitura ou evento de desconexão | "Desconectado" |
+| Dados parados | Mais de 6 segundos sem leitura válida | "Sem dados recentes" |
+| Porta ocupada | Erro ao abrir a porta no servidor | Mensagem no terminal do servidor e "Porta indisponível" na página |
+| Cabo removido | Erro de leitura na `SerialSource` | Thread tenta reabrir a porta; página mostra "Sem dados recentes" |
 
-O limite de 6 segundos equivale a três ciclos de envio e pode ser ajustado nos testes.
+O limite de 6 segundos equivale a seis ciclos de 1 segundo e pode ser ajustado nos testes.
 
-## 8. Execução
+## 9. Execução
 
-- Desenvolvimento: servir a pasta `web/` com a extensão Live Server do VS Code.
-- Publicação opcional: GitHub Pages, que usa HTTPS. A forma de publicar a pasta `web/` será definida se isso for necessário.
-- A porta serial atende um programa por vez: fechar o monitor serial antes de conectar a página.
+- Instalar dependências: `pip install -r server/requirements.txt`.
+- Com o Arduino: `python -m uvicorn server.main:app --source serial` (ou a opção de fonte definida em `main.py`), com o Mega ligado por USB.
+- Sem o Arduino: mesmo comando com a fonte simulada.
+- Abrir `http://localhost:8000` no navegador.
+- A porta serial atende um programa por vez: fechar o monitor serial antes de iniciar o servidor com `SerialSource`.
 
-## 9. Estrutura do repositório
+## 10. Estrutura do repositório
 
 ```
 /
 ├── ARQUITETURA.md
-├── PLANO.md
+├── SPEC.md
 ├── platformio.ini
 ├── src/
 │   └── main.cpp
+├── server/
+│   ├── main.py
+│   ├── sources.py
+│   └── requirements.txt
+├── tools/
+│   ├── mock_serial.py
+│   └── requirements.txt
 └── web/
     ├── index.html
     ├── style.css
     └── app.js
 ```
 
-## 10. Decisões
+## 11. Decisões
 
 | Decisão | Motivo | Consequência |
 |---|---|---|
-| USB com Web Serial | O Mega não tem Wi-Fi e o uso é local | Funciona só no computador conectado |
-| Sem servidor ou banco | Menos partes para aprender e manter | Sem histórico |
-| JSON por linha | Fácil de ler e reaproveitar | Exige montar as linhas na página |
-| Hora no navegador | O Mega não tem relógio de data e hora embutido | Horário é o da chegada da mensagem |
+| Servidor FastAPI local | Permite usar uma fonte abstrata (serial ou simulada) e enviar a todas as páginas | Exige rodar o servidor, e a página não funciona só abrindo o arquivo |
+| Leitura a cada 1 s, sem envio extra na mudança de movimento | Mesmo ritmo para serial e simulador, e um formato único | O movimento pode demorar até 1 s para aparecer |
+| CSV no serial | Linha curta, fácil de ler e de fazer `split` | Sem nomes de campo; a ordem das colunas precisa ser respeitada |
+| Hora no servidor | Um único relógio para todas as páginas | O Mega continua sem relógio |
+| Gráficos ao vivo com Chart.js | Acompanhar a variação das leituras | Gráficos só mostram a janela atual, sem histórico |
 | DHT11 | Suficiente para aprender | Precisão limitada |
 
-## 11. Referências
+## 12. Referências
 
 - Arduino Mega 2560: https://docs.arduino.cc/hardware/mega-2560/
-- Web Serial API: https://developer.mozilla.org/en-US/docs/Web/API/Web_Serial_API
 - PlatformIO, Mega 2560: https://docs.platformio.org/en/latest/boards/atmelavr/megaatmega2560.html
+- FastAPI, WebSocket: https://fastapi.tiangolo.com/advanced/websockets/
+- pyserial: https://pyserial.readthedocs.io/
+- Chart.js: https://www.chartjs.org/docs/latest/
 - Sensores DHT: https://learn.adafruit.com/dht
 - Sensor PIR: https://learn.adafruit.com/pir-passive-infrared-proximity-motion-sensor

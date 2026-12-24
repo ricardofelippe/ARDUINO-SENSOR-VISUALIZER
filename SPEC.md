@@ -1,12 +1,13 @@
-# Spec: Arduino Mega sensor dashboard (v1)
+# Spec: Arduino Mega sensor dashboard (v2)
 
 ## 1. Task
 
-Build a system that shows temperature, humidity and motion from an Arduino Mega 2560 in a browser, over USB.
+Build a system that shows temperature, humidity and motion from an Arduino Mega 2560 in a browser, in real time, over USB. A local Python server reads the data and sends it to the page. A simulated data source lets the page be tested without the Arduino.
 
 Deliver:
 
 - Firmware (`src/main.cpp`, `platformio.ini`)
+- Server (`server/main.py`, `server/sources.py`, `server/requirements.txt`)
 - Static web page (`web/index.html`, `web/style.css`, `web/app.js`)
 
 **Start with Step 1 only** (see Constraints, "Steps").
@@ -14,10 +15,11 @@ Deliver:
 ## 2. Context
 
 - The goal is learning, with a possible later move to real monitoring. Favor simple, readable code.
-- The repository is new. It may contain `ARQUITETURA.md` and `PLANO.md`. If they conflict with this spec, stop and ask.
-- Environment: Windows, Chrome, VS Code with PlatformIO.
+- The repository may contain `ARQUITETURA.md`. If it conflicts with this spec, stop and ask.
+- Environment: Windows, Chrome, VS Code with PlatformIO, Python.
 
-Data flow: DHT11 and PIR -> Arduino Mega -> USB serial -> Web Serial API -> page.
+Data flow: DHT11 and PIR -> Arduino Mega -> USB serial -> Python server (`SerialSource`) -> WebSocket -> page.
+Simulated flow: `SimulatedSource` -> Python server -> WebSocket -> page.
 
 | Sensor | Sensor pin | Mega pin |
 |---|---|---|
@@ -29,7 +31,9 @@ Assumptions to confirm with the user before Step 1: Mega 2560, 3-pin DHT11 modul
 References:
 
 - https://docs.platformio.org/en/latest/boards/atmelavr/megaatmega2560.html
-- https://developer.mozilla.org/en-US/docs/Web/API/Web_Serial_API
+- https://fastapi.tiangolo.com/advanced/websockets/
+- https://pyserial.readthedocs.io/
+- https://www.chartjs.org/docs/latest/
 
 ## 3. Constraints
 
@@ -45,42 +49,49 @@ References:
 
 - PlatformIO: `platform = atmelavr`, `board = megaatmega2560`, `framework = arduino`, `monitor_speed = 9600`.
 - Libraries: Adafruit DHT sensor library and Adafruit Unified Sensor.
-- Web: plain HTML, CSS and JavaScript. No frameworks, build step, server or database.
+- Server: Python with FastAPI and uvicorn (WebSocket), and pyserial. No database.
+- Data source: an abstract `DataSource` with `read() -> dict`, implemented by `SerialSource` and `SimulatedSource`. The source is chosen at startup.
+- The server reads the source in a background thread and hands each reading to the asyncio loop with `run_coroutine_threadsafe`, then broadcasts it over WebSocket.
+- Web: plain HTML, CSS and JavaScript with Chart.js (loaded from a CDN). No frameworks and no build step.
 - In `app.js`, keep transport, parsing and display separate.
-- The page timestamps each message on arrival. The Arduino sends no date or time.
+- The server timestamps each reading on arrival (`hora`, Unix ms). The Arduino sends no date or time.
 - Page text in Portuguese (Brazil).
 
 ### Behavior
 
-- Read the DHT11 every 2 seconds using `millis()`. Check the PIR continuously.
-- Send a message every 2 seconds and on every motion change.
+- Read the DHT11 and the PIR every 1 second using `millis()` on the Arduino.
+- Send one CSV line every 1 second, with fields in the order `temperatura,umidade,movimento`.
 - On DHT11 failure, send `null` for temperature and humidity and keep reporting motion.
-- Open the port only after the user clicks "Conectar".
-- Buffer incoming text until a newline. Ignore invalid lines.
+- The serial port is opened by the server only when it starts with `--source serial`.
+- The serial reader buffers incoming text until a newline. Invalid lines are ignored.
+- The simulated source produces readings at the same 1 Hz rate and in the same format.
+- The page connects to the server's WebSocket and reconnects if the connection drops.
 
 | Situation | Page shows |
 |---|---|
-| Web Serial unavailable | Unsupported browser warning |
-| Port closed or cable removed | "Desconectado" |
-| Port open, no valid data yet | "Aguardando dados" |
-| Valid data arriving | "Conectado" and current values |
+| WebSocket closed | "Servidor desconectado", with reconnection |
+| WebSocket open, no reading yet | "Aguardando dados" |
+| Valid readings arriving | "Conectado" and current values, with charts |
 | `null` readings | "Falha no DHT11", motion still updating |
-| No valid data for over 6 s | "Sem dados recentes" |
-| Port fails to open | Hint to close the serial monitor |
+| No valid reading for over 6 s | "Sem dados recentes" |
+| Serial port fails to open (server) | Message in the server terminal and "Porta indisponível" on the page |
 
 ### Out of scope
 
-Alerts, history, charts, remote access, Wi-Fi and running without the page open.
+Alerts, stored history, remote access, Wi-Fi and running without the server.
+
+Charts show only the live window, not history.
 
 ### Steps
 
 | Step | Deliverable | Done when |
 |---|---|---|
-| 1 | Project setup and sensor test (a simple `delay()` is fine) | Serial monitor shows plausible readings |
-| 2 | Final sending logic with `millis()` and motion changes | Motion changes appear without noticeable delay |
-| 3 | Page connects to the port | Received lines appear on screen |
-| 4 | Three cards and last motion time | Cards match the lines logged in the browser console |
-| 5 | Failure handling | Every row in the situation table is verified |
+| 1 | Firmware sends CSV every 1 s (sensor test with `delay()` is fine) | Serial monitor shows plausible CSV lines |
+| 2 | Firmware uses `millis()` and reads DHT11 and PIR as specified | Lines keep a 1 s rhythm and motion changes show within 1 s |
+| 3 | Server with `SerialSource` broadcasts readings over WebSocket | A WebSocket client receives the lines from the Mega |
+| 4 | Server with `SimulatedSource` and `--source` option | A WebSocket client receives simulated readings in the same format |
+| 5 | Page connects to the server and shows three cards | Cards match the readings logged in the browser console |
+| 6 | Charts and failure handling | Every row in the situation table is verified |
 
 ## 4. Output format
 
@@ -91,10 +102,16 @@ For each step, reply in Portuguese (Brazil) with:
 3. **Como testar:** numbered actions and expected results
 4. **Commit:** suggested message
 
-Serial output, one JSON object per line at 9600 baud:
+Serial output, one CSV line per reading at 9600 baud:
 
-```json
-{"temperatura":24.0,"umidade":60,"movimento":1}
+```text
+24.0,60,1
 ```
 
 `temperatura` (°C) and `umidade` (%) are numbers or `null`. `movimento` is `0` or `1`. No debug text on the serial port.
+
+WebSocket message from the server to the page:
+
+```json
+{"temperatura":24.0,"umidade":60,"movimento":1,"hora":1767225600000}
+```
