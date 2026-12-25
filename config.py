@@ -1,0 +1,4 @@
+SERIAL_PORT = '/dev/ttyUSB0'
+BAUD_RATE = 9600
+USE_MOCK = True
+LOG_DIR = 'logs'
