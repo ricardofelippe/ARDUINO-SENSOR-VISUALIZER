@@ -32,7 +32,7 @@ class MockSerial:
         self._temp = 23.0
         self._phase = 0.0
 
-    def readline(self):
+    def readline(self) -> bytes:
         self._ts += 1000
 
         # -- temperature: random walk ±0.3 °C, clamped [18, 30] --
@@ -53,5 +53,5 @@ class MockSerial:
         line = f"{self._ts},{temp},{humidity},{int(lux)}\n"
         return line.encode("ascii")
 
-    def close(self):
+    def close(self) -> None:
         pass
