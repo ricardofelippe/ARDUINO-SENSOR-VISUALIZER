@@ -1,5 +1,6 @@
 import math
 import random
+import time
 
 from config import BAUD_RATE
 
@@ -33,6 +34,7 @@ class MockSerial:
         self._phase = 0.0
 
     def readline(self) -> bytes:
+        time.sleep(1)
         self._ts += 1000
 
         # -- temperature: random walk ±0.3 °C, clamped [18, 30] --
