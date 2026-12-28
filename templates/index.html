@@ -4,9 +4,60 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Arduino Sensor Visualizer</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body>
-    <h1>Arduino Sensor Visualizer</h1>
-    <p>Sensor data will stream here via SSE (<code>/stream</code>).</p>
+    <main>
+        <div id="stats">
+            <section class="stat-card" data-channel="temperature">
+                <h2>Temperatura (°C)</h2>
+                <dl>
+                    <div><dt>Atual</dt><dd id="temperature-current">—</dd></div>
+                    <div><dt>Mín</dt><dd id="temperature-min">—</dd></div>
+                    <div><dt>Máx</dt><dd id="temperature-max">—</dd></div>
+                    <div><dt>Média</dt><dd id="temperature-avg">—</dd></div>
+                </dl>
+            </section>
+            <section class="stat-card" data-channel="humidity">
+                <h2>Humidade (%)</h2>
+                <dl>
+                    <div><dt>Atual</dt><dd id="humidity-current">—</dd></div>
+                    <div><dt>Mín</dt><dd id="humidity-min">—</dd></div>
+                    <div><dt>Máx</dt><dd id="humidity-max">—</dd></div>
+                    <div><dt>Média</dt><dd id="humidity-avg">—</dd></div>
+                </dl>
+            </section>
+            <section class="stat-card" data-channel="lux">
+                <h2>Luz (lux)</h2>
+                <dl>
+                    <div><dt>Atual</dt><dd id="lux-current">—</dd></div>
+                    <div><dt>Mín</dt><dd id="lux-min">—</dd></div>
+                    <div><dt>Máx</dt><dd id="lux-max">—</dd></div>
+                    <div><dt>Média</dt><dd id="lux-avg">—</dd></div>
+                </dl>
+            </section>
+        </div>
+
+        <div id="controls">
+            <button id="pauseBtn" type="button">Pausar</button>
+            <label><input type="checkbox" data-channel="temperature" checked> Temperatura</label>
+            <label><input type="checkbox" data-channel="humidity" checked> Humidade</label>
+            <label><input type="checkbox" data-channel="lux" checked> Lux</label>
+            <label>Janela
+                <select id="windowSelect">
+                    <option value="30s">30s</option>
+                    <option value="5m">5m</option>
+                    <option value="all">all</option>
+                </select>
+            </label>
+        </div>
+
+        <div class="chart-wrap">
+            <canvas id="liveChart"></canvas>
+        </div>
+    </main>
+
+    <script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>
 </html>
