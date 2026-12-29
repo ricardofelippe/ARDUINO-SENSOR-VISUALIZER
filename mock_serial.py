@@ -1,3 +1,15 @@
+"""Mock Arduino sensor stream for development and testing.
+
+This module provides a MockSerial class that simulates realistic sensor data
+without requiring actual hardware or pyserial dependency. The key design decision
+is to implement the exact same minimal interface as a real pyserial Serial object
+(init, readline, close)—this enables seamless swapping between real and mock
+implementations via the USE_MOCK config flag, allowing developers to test the
+entire web UI and logging pipeline without an Arduino connected. The mock data
+itself uses realistic patterns: temperature does a random walk, humidity inversely
+correlates with temperature, and light follows a sinusoidal diurnal pattern with
+occasional spikes, making the visualizations appear natural and representative."""
+
 import math
 import random
 import time

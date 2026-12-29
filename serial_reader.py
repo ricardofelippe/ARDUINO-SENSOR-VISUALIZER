@@ -1,4 +1,12 @@
-"""Real Arduino sensor reader using pyserial."""
+"""Real Arduino sensor reader interface using pyserial.
+
+This module provides a SerialReader class that communicates with an Arduino
+device via USB serial connection. The key design decision is to expose the
+same minimal interface as MockSerial (init, readline, close)—this allows both
+the real and mock implementations to be interchangeable in the Flask streaming
+code, enabling testing and development without hardware while maintaining
+identical behavior contracts. SerialReader wraps pyserial's Serial object
+to read CSV-formatted sensor lines (timestamp, temperature, humidity, lux)."""
 
 from config import SERIAL_PORT, BAUD_RATE
 import serial

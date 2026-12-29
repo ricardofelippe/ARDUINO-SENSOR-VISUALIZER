@@ -1,3 +1,14 @@
+"""Flask web server for real-time sensor data streaming and visualization.
+
+This module implements the HTTP API for the sensor visualizer: a root route
+serving an HTML dashboard and an SSE /stream endpoint that sends live sensor
+readings. The key design decision is to use Server-Sent Events (SSE) instead of
+WebSockets—SSE is simpler to implement, works over standard HTTP, and pairs well
+with the streaming model here: each reading is parsed from raw serial data, logged
+to CSV (via the Logger), and immediately yielded to all connected browsers as JSON.
+The stream automatically handles client connect/disconnect lifecycle, ensuring
+the logger only writes when clients are actively listening."""
+
 import json
 from flask import Flask, Response, render_template, stream_with_context
 from config import USE_MOCK

@@ -1,3 +1,16 @@
+"""Persistent logging of streaming sensor data to CSV files.
+
+This module handles recording of sensor readings (temperature, humidity, light)
+transmitted in real-time to CSV files. The key design decision is to implement
+logging as a callback-driven model triggered from the Flask stream handler:
+when a client connects, a new timestamped CSV file is created; each reading
+is queued by log() (which never blocks); and a dedicated background worker thread
+handles all file I/O operations, writing rows and closing files. This design
+keeps the main SSE streaming loop unblocked and responsive, delegating expensive
+I/O to a separate thread while ensuring thread-safety through a lock and queue.
+Rows are dropped if the queue fills up, never slowing down the data stream.
+"""
+
 import atexit
 import csv
 import logging
