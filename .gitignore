@@ -1,2 +1,4 @@
 venv/
 logs/
+logger.cpython-312.pyc
+serial_reader.cpython-312.pyc
