@@ -1,6 +1,7 @@
 import json
 from flask import Flask, Response, render_template, stream_with_context
 from config import USE_MOCK
+from logger import Logger
 
 if USE_MOCK:
     from mock_serial import MockSerial
@@ -8,6 +9,7 @@ else:
     from serial_reader import SerialReader
 
 app = Flask(__name__)
+logger = Logger()
 
 
 def _create_serial():
@@ -23,6 +25,7 @@ def index():
 def stream():
     def generate():
         serial = _create_serial()
+        logger.client_connected()
         try:
             while True:
                 line = serial.readline()
@@ -47,11 +50,13 @@ def stream():
                 except ValueError:
                     continue
 
+                logger.log(payload)
                 yield f"data: {json.dumps(payload)}\n\n"
         except GeneratorExit:
             pass
         finally:
             serial.close()
+            logger.client_disconnected()
 
     headers = {
         "Cache-Control": "no-cache",
